@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: lr3
+    folder: LR3
+    type: file
+    disableDeletion: true
+    allowUiUpdates: true
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

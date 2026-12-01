@@ -1,0 +1,168 @@
+name: lab3
+
+x-zbx-db-env: &zbx-db-env
+  DB_SERVER_HOST: zabbix-db
+  POSTGRES_USER: zabbix
+  POSTGRES_PASSWORD: ${ZBX_DB_PASSWORD:?set ZBX_DB_PASSWORD in .env}
+  POSTGRES_DB: zabbix
+
+services:
+  zabbix-db:
+    image: postgres:17.12-alpine
+    container_name: zabbix-db
+    environment: *zbx-db-env
+    volumes:
+      - zbx-db-data:/var/lib/postgresql/data
+    networks:
+      mon-net:
+        ipv4_address: 172.29.0.5
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zabbix -d zabbix"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:alpine-7.0.32
+    container_name: zabbix-server
+    environment:
+      <<: *zbx-db-env
+      ZBX_CACHEUPDATEFREQUENCY: "10"
+      ZBX_TIMEOUT: "5"
+    extra_hosts:
+      - "zabbix-agent:172.29.0.1"
+      - "lab1-host:172.29.0.1"
+    depends_on:
+      zabbix-db:
+        condition: service_healthy
+    networks:
+      mon-net:
+        ipv4_address: 172.29.0.10
+    restart: unless-stopped
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-7.0.32
+    container_name: zabbix-web
+    environment:
+      <<: *zbx-db-env
+      ZBX_SERVER_HOST: zabbix-server
+      ZBX_SERVER_NAME: "LR3 monitoring"
+      PHP_TZ: Europe/Kyiv
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      zabbix-db:
+        condition: service_healthy
+      zabbix-server:
+        condition: service_started
+    networks:
+      mon-net:
+        ipv4_address: 172.29.0.11
+    restart: unless-stopped
+
+  docker-ro:
+    image: haproxy:3.4.9-alpine
+    container_name: docker-ro
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID in .env (getent group docker)}"
+    volumes:
+      - ./docker-ro/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - docker-ro-sock:/var/lib/haproxy
+    network_mode: none
+    restart: unless-stopped
+
+  zabbix-agent:
+    image: zabbix/zabbix-agent2:alpine-7.0.32
+    container_name: zabbix-agent
+    network_mode: host
+    pid: host
+    environment:
+      ZBX_HOSTNAME: lab1-host
+      ZBX_SERVER_HOST: 172.29.0.0/24
+      ZBX_ACTIVE_ALLOW: "false"
+      ZBX_LISTENIP: 172.29.0.1
+      ZBX_TIMEOUT: "5"
+    volumes:
+      - ./agent/lab3-docker.conf:/etc/zabbix/zabbix_agentd.d/lab3-docker.conf:ro
+      - docker-ro-sock:/run/docker-ro:ro
+      - /:/hostfs:ro
+    depends_on:
+      - docker-ro
+      - zabbix-server
+    restart: unless-stopped
+
+  net-device:
+    build: ./net-device
+    image: lab3-net-device:1.0
+    container_name: net-device
+    hostname: net-device
+    environment:
+      SNMP_COMMUNITY: ${SNMP_COMMUNITY:?set SNMP_COMMUNITY in .env}
+    volumes:
+      - ./net-device/snmpd.conf.tpl:/etc/snmp/snmpd.conf.tpl:ro
+    networks:
+      mon-net:
+        ipv4_address: 172.29.0.20
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.0.12
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_ADMIN_PASSWORD:?set GF_ADMIN_PASSWORD in .env}
+      GF_PLUGINS_PREINSTALL_SYNC: alexanderzobnin-zabbix-app@6.10.2
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      ZBX_GRAFANA_USER: grafana-ro
+      ZBX_GRAFANA_PASSWORD: ${ZBX_GRAFANA_PASSWORD:?set ZBX_GRAFANA_PASSWORD in .env}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - zabbix-web
+    networks:
+      mon-net:
+        ipv4_address: 172.29.0.30
+    restart: unless-stopped
+
+  zabbix-init:
+    image: python:3.13.18-alpine
+    container_name: zabbix-init
+    command: ["python", "-u", "/app/provision.py", "apply"]
+    environment:
+      ZBX_API_URL: http://zabbix-web:8080/api_jsonrpc.php
+      ZBX_ADMIN_PASSWORD: ${ZBX_ADMIN_PASSWORD:?set ZBX_ADMIN_PASSWORD in .env}
+      ZBX_GRAFANA_PASSWORD: ${ZBX_GRAFANA_PASSWORD}
+      SNMP_COMMUNITY: ${SNMP_COMMUNITY}
+      LR1_URL: ${LR1_URL:-http://lab1-host:8080/}
+      LR1_CONTAINERS: ${LR1_CONTAINERS:-proxy|app|db}
+      LR1_DB_CONTAINER: ${LR1_DB_CONTAINER:-db}
+    volumes:
+      - ./provision:/app:ro
+      - ./exports:/exports
+    depends_on:
+      - zabbix-web
+    networks:
+      mon-net:
+        ipv4_address: 172.29.0.40
+    restart: "no"
+
+networks:
+  mon-net:
+    name: lab3-mon
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
+          gateway: 172.29.0.1
+
+volumes:
+  zbx-db-data:
+  grafana-data:
+  docker-ro-sock:

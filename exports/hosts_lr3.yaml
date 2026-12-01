@@ -1,0 +1,148 @@
+zabbix_export:
+  version: '7.0'
+  host_groups:
+    - uuid: a1f5f681666949058043a7bf549ee725
+      name: 'LR1 project'
+    - uuid: 0c1c1e3505b44d39abe50bbc11f84aff
+      name: 'LR3 network devices'
+  hosts:
+    - host: lab1-app
+      name: 'lab1-app (proxy -> app -> db)'
+      templates:
+        - name: 'LR3 App by HTTP'
+      groups:
+        - name: 'LR1 project'
+      httptests:
+        - name: lr1-app
+          delay: 30s
+          steps:
+            - name: home
+              url: 'http://lab1-host:8080/'
+              timeout: 5s
+              required: '"hits"'
+              status_codes: '200'
+          tags:
+            - tag: service
+              value: lr1-app
+      tags:
+        - tag: project
+          value: lr1
+      macros:
+        - macro: '{$LR3.APP.RPS.MAX}'
+          value: '0.02'
+          description: 'Поріг інтенсивності запитів, rps.'
+      inventory_mode: DISABLED
+    - host: lab1-host
+      name: 'lab1-host (Arch Linux, ЛР1)'
+      templates:
+        - name: 'Docker by Zabbix agent 2'
+        - name: 'Linux by Zabbix agent'
+      groups:
+        - name: 'LR1 project'
+      interfaces:
+        - useip: 'NO'
+          ip: ''
+          dns: zabbix-agent
+          interface_ref: if1
+      items:
+        - name: 'LR1 db container: get info'
+          key: 'docker.container_info[db,full]'
+          delay: 30s
+          history: 1h
+          value_type: TEXT
+          trends: '0'
+          interface_ref: if1
+          tags:
+            - tag: component
+              value: lr1-db
+        - name: 'LR1 db container: running'
+          type: DEPENDENT
+          key: lr1.db.running
+          delay: '0'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.State.Running
+            - type: BOOL_TO_DECIMAL
+              parameters:
+                - ''
+          master_item:
+            key: 'docker.container_info[db,full]'
+          tags:
+            - tag: component
+              value: lr1-db
+          triggers:
+            - expression: 'last(/lab1-host/lr1.db.running)=0 or nodata(/lab1-host/lr1.db.running,2m)=1'
+              name: 'LR1 db container ''db'' is stopped or missing'
+              priority: AVERAGE
+              description: 'State.Running=false або 2 хв немає даних (контейнер видалено).'
+              tags:
+                - tag: component
+                  value: lr1-db
+                - tag: service
+                  value: lr1-app
+        - name: 'LR1 db container: status'
+          type: DEPENDENT
+          key: lr1.db.status
+          delay: '0'
+          value_type: CHAR
+          trends: '0'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.State.Status
+          master_item:
+            key: 'docker.container_info[db,full]'
+          tags:
+            - tag: component
+              value: lr1-db
+      tags:
+        - tag: project
+          value: lr1
+      macros:
+        - macro: '{$DOCKER.LLD.FILTER.CONTAINER.MATCHES}'
+          value: ^/(proxy|app|db)$
+        - macro: '{$VFS.FS.FSNAME.MATCHES}'
+          value: '^/hostfs(/home)?$'
+      inventory_mode: DISABLED
+    - host: net-device
+      name: 'net-device (snmpd)'
+      templates:
+        - name: 'Linux by SNMP'
+      groups:
+        - name: 'LR3 network devices'
+      interfaces:
+        - type: SNMP
+          useip: 'NO'
+          ip: ''
+          dns: net-device
+          port: '161'
+          details:
+            community: '{$SNMP_COMMUNITY}'
+          interface_ref: if1
+      tags:
+        - tag: project
+          value: lr3
+      macros:
+        - macro: '{$SNMP_COMMUNITY}'
+          type: SECRET_TEXT
+      inventory_mode: DISABLED
+  triggers:
+    - expression: 'last(/lab1-app/web.test.rspcode[lr1-app,home])<>200 or last(/lab1-app/web.test.fail[lr1-app])<>0'
+      name: 'LR1 app is unavailable via proxy (HTTP {ITEM.LASTVALUE1})'
+      priority: HIGH
+      description: 'Код відповіді кроку не 200 або крок веб-сценарію завершився помилкою.'
+      tags:
+        - tag: scope
+          value: availability
+        - tag: service
+          value: lr1-app
+    - expression: 'nodata(/net-device/system.net.uptime[sysUpTime.0],2m)=1'
+      name: 'net-device: no SNMP data for 2m'
+      priority: AVERAGE
+      description: 'sysUpTime опитується кожні 30 с; 2 хв без значень - пристрій недоступний.'
+      tags:
+        - tag: scope
+          value: availability
+        - tag: service
+          value: net-device

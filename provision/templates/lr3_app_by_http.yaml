@@ -1,0 +1,88 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 88744f6a0f894647a6e57b5c9289519c
+      name: 'Templates/LR3'
+  templates:
+    - uuid: f7a83f2f360746cab20121a942fa1cf4
+      template: 'LR3 App by HTTP'
+      name: 'LR3 App by HTTP'
+      description: |
+        Власний шаблон ЛР3: опитування застосунку ЛР1 через веб-проксі HTTP-агентом сервера.
+        Майстер-елемент отримує JSON-відповідь, залежні елементи витягують лічильник hits
+        і обчислюють інтенсивність запитів. Поріг тригера задано макросом {$LR3.APP.RPS.MAX}.
+      groups:
+        - name: 'Templates/LR3'
+      items:
+        - uuid: 4f6904dd80e94ae3a6f38d4e9eac9a98
+          name: 'LR1 app: raw response'
+          type: HTTP_AGENT
+          key: lr3.app.raw
+          delay: 30s
+          history: 1h
+          value_type: TEXT
+          trends: '0'
+          timeout: 5s
+          url: '{$LR3.APP.URL}'
+          status_codes: '200,500-599'
+          description: 'Тіло відповіді застосунку ЛР1 (GET / через веб-проксі). Майстер-елемент для залежних елементів.'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 3e7e38b6c13042d7a4104212a56d41dc
+          name: 'LR1 app: hits counter'
+          type: DEPENDENT
+          key: lr3.app.hits
+          delay: '0'
+          description: 'Значення лічильника hits, який app зберігає в Redis (JSONPath $.hits).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.hits
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: lr3.app.raw
+          tags:
+            - tag: component
+              value: application
+        - uuid: 1045220c60de4e2a803b4cc26ed85e70
+          name: 'LR1 app: request rate'
+          type: DEPENDENT
+          key: lr3.app.rps
+          delay: '0'
+          value_type: FLOAT
+          units: rps
+          description: 'Інтенсивність запитів до застосунку: зміна лічильника hits за секунду.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.hits
+              error_handler: DISCARD_VALUE
+            - type: CHANGE_PER_SECOND
+              parameters:
+                - ''
+          master_item:
+            key: lr3.app.raw
+          tags:
+            - tag: component
+              value: application
+          triggers:
+            - uuid: c6209d9c9be04507990894203feb17fc
+              expression: 'min(/LR3 App by HTTP/lr3.app.rps,2m)>{$LR3.APP.RPS.MAX}'
+              name: 'LR1 app: request rate is too high'
+              event_name: 'LR1 app: request rate > {$LR3.APP.RPS.MAX} rps for 2m (now {ITEM.LASTVALUE})'
+              priority: WARNING
+              description: 'Мінімальна інтенсивність запитів за 2 хв перевищує поріг {$LR3.APP.RPS.MAX}.'
+              tags:
+                - tag: scope
+                  value: performance
+      tags:
+        - tag: target
+          value: lr1-app
+      macros:
+        - macro: '{$LR3.APP.RPS.MAX}'
+          value: '5'
+          description: 'Поріг інтенсивності запитів, rps.'
+        - macro: '{$LR3.APP.URL}'
+          value: 'http://lab1-host:8080/'
+          description: 'URL веб-проксі ЛР1, доступний із сервера Zabbix.'
